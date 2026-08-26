@@ -1,0 +1,72 @@
+services:
+  migrations:
+    image: migrate/migrate
+    profiles: ["tools"]
+    volumes:
+      - ./migrations:/migrations
+    command:
+      - -path=/migrations
+      - -database=postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@cvs-postgres:5432/${POSTGRES_DB:-cvs}?sslmode=disable
+      - up
+    depends_on:
+      cvs-postgres:
+        condition: service_healthy
+    networks:
+      - cvs-net
+
+  cvs-api:
+    logging:
+      options:
+        max-size: "30m"
+        max-file: "3"
+    container_name: cvs-api
+    build: .
+    ports:
+      - "${SERVER_PORT:-8000}:${SERVER_PORT:-8000}"
+    restart: on-failure
+    env_file:
+      - .env
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: '0.50'
+          memory: 256M
+          pids: 100
+    depends_on:
+      cvs-postgres:
+        condition: service_healthy
+    networks:
+      - cvs-net
+
+  cvs-postgres:
+    image: postgres:16-alpine
+    logging:
+      options:
+        max-size: "30m"
+        max-file: "3"
+    container_name: cvs-postgres
+    env_file:
+      - .env
+    ports:
+      - 127.0.0.1:5432:5432
+    volumes:
+      - database_postgres:/var/lib/postgresql/data
+    networks:
+      - cvs-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-cvs}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  database_postgres:
+
+networks:
+  cvs-net:
+    driver: bridge

@@ -1,0 +1,5 @@
+DROP TABLE IF EXISTS user_settings;
+DROP TABLE IF EXISTS exchange_pairs;
+DROP TABLE IF EXISTS pairs;
+DROP TABLE IF EXISTS exchanges;
+DROP TABLE IF EXISTS users;

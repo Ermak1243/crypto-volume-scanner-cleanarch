@@ -1,0 +1,50 @@
+with-expecter: true
+dir: "{{.InterfaceDir}}/mocks"
+outpkg: "mocks"
+filename: "mock_{{.InterfaceName | snakecase}}.go"
+all: false
+
+packages:
+  cvs/internal/service:
+    interfaces:
+      UserRepository:
+      ExchangeRepository:
+      PairRepository:
+      UserSettingsRepository:
+
+  cvs/internal/exchange:
+    interfaces:
+      # Public interfaces — used by other packages,
+      # mocks go to the shared internal/exchange/mocks subpackage according to the default settings above.
+      Exchange:
+      ExchangeConfigs:
+
+# Private ports — consumed only within internal/exchange,
+      # mocks are generated in a separate mocks subpackage to avoid import cycles in tests.
+      userIDLister: &exchange_inpkg
+        config:
+          dir: "{{.InterfaceDir}}"
+          filename: "mock_{{.InterfaceName | snakecase}}.go"
+          mockname: "Mock{{.InterfaceName}}"
+      userSettingsLister: *exchange_inpkg
+      exchangeRegistrar: *exchange_inpkg
+      pairBatchAdder: *exchange_inpkg
+      foundVolumeWriter: *exchange_inpkg
+      httpClient: *exchange_inpkg
+      OrderbookService: *exchange_inpkg
+
+  cvs/api/server/controller:
+    interfaces:
+      RefreshTokenUpdater:
+      TokenIssuer:
+      UserRegistrar:
+      UserManager:
+      ExchangeLister:
+      UserSettingsService:
+      FoundVolumesService:
+      ExchangeRegistry:
+
+  cvs/api/server/middleware:
+    interfaces:
+      Paseto:
+      User:

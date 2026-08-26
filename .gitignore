@@ -1,0 +1,28 @@
+# Environment variables (secrets)
+.env
+.env.*
+tests.env
+configs/.env
+configs/tests.env
+
+# Keep example configs tracked
+!.env.example
+!configs/.env.example
+!configs/tests.env.example
+
+# Build artifacts
+/bin/
+*.exe
+*.log
+
+# IDE
+.idea/
+.vscode/
+
+# Test artifacts
+coverage.out
+coverage.html
+/mockery_*
+
+# OS
+/tmp/
