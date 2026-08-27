@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 
@@ -19,6 +20,20 @@ var (
 	ErrInvalidInput   = errors.New("invalid input data")
 	ErrSearchNotFound = errors.New("search value not found")
 )
+
+// interfaceToKey converts an order element to a string key without fmt overhead.
+// Production path: element is string (from JSON unmarshal).
+// Test path: element may be float64.
+func interfaceToKey(v interface{}) string {
+	switch k := v.(type) {
+	case string:
+		return k
+	case float64:
+		return strconv.FormatFloat(k, 'f', -1, 64)
+	default:
+		return fmt.Sprintf("%v", v)
+	}
+}
 
 // OrderbookService is the interface that orderbook implementations must satisfy.
 type OrderbookService interface {
@@ -101,12 +116,24 @@ func (o *Orderbook) Upsert(pair string, asks, bids [][]interface{}) error {
 	o.mutex.Lock()
 	defer o.mutex.Unlock()
 
+	// Check if pair already exists to reuse cmap allocations
+	existing, exists := o.data.Get(pair)
+
 	// Initialize new orderbook data structure
 	level2Data := &orderbookData{
 		Pair:        pair,
-		asks:        cmap.New[interface{}](),
-		bids:        cmap.New[interface{}](),
 		lastUpdated: time.Now(),
+	}
+
+	if exists {
+		// Reuse existing maps: clear and refill to avoid allocation
+		existing.asks.Clear()
+		existing.bids.Clear()
+		level2Data.asks = existing.asks
+		level2Data.bids = existing.bids
+	} else {
+		level2Data.asks = cmap.New[interface{}]()
+		level2Data.bids = cmap.New[interface{}]()
 	}
 
 	var wg sync.WaitGroup
@@ -118,7 +145,7 @@ func (o *Orderbook) Upsert(pair string, asks, bids [][]interface{}) error {
 	go func() {
 		defer wg.Done()
 		var err error
-		level2Data.asks, level2Data.asksSortedByPrice, level2Data.asksSortedByVolume, err = o.processOrderData(asks)
+		level2Data.asksSortedByPrice, level2Data.asksSortedByVolume, err = o.processOrderData(asks, level2Data.asks)
 		if err != nil {
 			asksErr = fmt.Errorf("failed to process asks: %w", err)
 		}
@@ -128,7 +155,7 @@ func (o *Orderbook) Upsert(pair string, asks, bids [][]interface{}) error {
 	go func() {
 		defer wg.Done()
 		var err error
-		level2Data.bids, level2Data.bidsSortedByPrice, level2Data.bidsSortedByVolume, err = o.processOrderData(bids)
+		level2Data.bidsSortedByPrice, level2Data.bidsSortedByVolume, err = o.processOrderData(bids, level2Data.bids)
 		if err != nil {
 			bidsErr = fmt.Errorf("failed to process bids: %w", err)
 		}
@@ -246,13 +273,12 @@ func (o *Orderbook) validateOrderData(orders [][]interface{}) error {
 	return nil
 }
 
-// processOrderData converts raw order data into structured format with sorting
-func (o *Orderbook) processOrderData(orders [][]interface{}) (cmap.ConcurrentMap[string, interface{}], []models.FoundVolume, []models.FoundVolume, error) {
+// processOrderData converts raw order data into sorted slices and populates the provided map.
+func (o *Orderbook) processOrderData(orders [][]interface{}, orderMap cmap.ConcurrentMap[string, interface{}]) ([]models.FoundVolume, []models.FoundVolume, error) {
 	if len(orders) == 0 {
-		return cmap.New[interface{}](), []models.FoundVolume{}, []models.FoundVolume{}, nil
+		return []models.FoundVolume{}, []models.FoundVolume{}, nil
 	}
 
-	orderMap := cmap.New[interface{}]()
 	volumes := make([]models.FoundVolume, 0, len(orders))
 
 	// Convert and store order data
@@ -260,7 +286,7 @@ func (o *Orderbook) processOrderData(orders [][]interface{}) (cmap.ConcurrentMap
 		price := cast.ToFloat64(order[0])
 		volume := cast.ToFloat64(order[1])
 
-		priceStr := fmt.Sprintf("%v", order[0])
+		priceStr := interfaceToKey(order[0])
 		orderMap.Set(priceStr, order[1])
 
 		volumes = append(volumes, models.FoundVolume{
@@ -273,58 +299,30 @@ func (o *Orderbook) processOrderData(orders [][]interface{}) (cmap.ConcurrentMap
 	// Optimized sorting based on dataset size
 	sortedByPrice, sortedByVolume := o.efficientSort(volumes)
 
-	return orderMap, sortedByPrice, sortedByVolume, nil
+	return sortedByPrice, sortedByVolume, nil
 }
 
-// efficientSort performs optimized sorting based on dataset size
+// efficientSort creates two sorted copies of volumes: by price and by volume.
+// Sorting is sequential — goroutine scheduling overhead exceeds benefit for 200-500 levels.
 func (o *Orderbook) efficientSort(volumes []models.FoundVolume) ([]models.FoundVolume, []models.FoundVolume) {
 	if len(volumes) <= 1 {
 		return volumes, volumes
 	}
 
-	// For small datasets, use sequential sorting
-	if len(volumes) < 1000 {
-		sortedByPrice := make([]models.FoundVolume, len(volumes))
-		sortedByVolume := make([]models.FoundVolume, len(volumes))
-
-		copy(sortedByPrice, volumes)
-		copy(sortedByVolume, volumes)
-
-		sort.Slice(sortedByPrice, func(i, j int) bool {
-			return sortedByPrice[i].Price < sortedByPrice[j].Price
-		})
-
-		sort.Slice(sortedByVolume, func(i, j int) bool {
-			return sortedByVolume[i].Volume < sortedByVolume[j].Volume
-		})
-
-		return sortedByPrice, sortedByVolume
-	}
-
-	// For large datasets, use concurrent sorting
 	sortedByPrice := make([]models.FoundVolume, len(volumes))
 	sortedByVolume := make([]models.FoundVolume, len(volumes))
 
-	var wg sync.WaitGroup
-	wg.Add(2)
+	copy(sortedByPrice, volumes)
+	copy(sortedByVolume, volumes)
 
-	go func() {
-		defer wg.Done()
-		copy(sortedByPrice, volumes)
-		sort.Slice(sortedByPrice, func(i, j int) bool {
-			return sortedByPrice[i].Price < sortedByPrice[j].Price
-		})
-	}()
+	sort.Slice(sortedByPrice, func(i, j int) bool {
+		return sortedByPrice[i].Price < sortedByPrice[j].Price
+	})
 
-	go func() {
-		defer wg.Done()
-		copy(sortedByVolume, volumes)
-		sort.Slice(sortedByVolume, func(i, j int) bool {
-			return sortedByVolume[i].Volume < sortedByVolume[j].Volume
-		})
-	}()
+	sort.Slice(sortedByVolume, func(i, j int) bool {
+		return sortedByVolume[i].Volume < sortedByVolume[j].Volume
+	})
 
-	wg.Wait()
 	return sortedByPrice, sortedByVolume
 }
 

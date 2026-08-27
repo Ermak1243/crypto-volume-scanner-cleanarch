@@ -2,6 +2,7 @@ package orderbook
 
 import (
 	"cvs/internal/models"
+	"fmt"
 	"testing"
 	"time"
 
@@ -365,6 +366,60 @@ func TestHasPair(t *testing.T) {
 		assert.NoError(t, err)
 		assert.True(t, ob.HasPair("BTC_USDT"))
 	})
+}
+
+func generateOrders(n int) [][]interface{} {
+	orders := make([][]interface{}, n)
+	for i := 0; i < n; i++ {
+		price := float64(100000 + i)
+		volume := float64(i+1) * 0.1
+		orders[i] = []interface{}{price, volume}
+	}
+	return orders
+}
+
+func BenchmarkUpsert(b *testing.B) {
+	for _, size := range []int{50, 200, 500} {
+		b.Run(fmt.Sprintf("levels=%d", size), func(b *testing.B) {
+			asks := generateOrders(size)
+			bids := generateOrders(size)
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				ob := NewOrderbook()
+				_ = ob.Upsert("BTC_USDT", asks, bids)
+			}
+		})
+	}
+}
+
+func BenchmarkUpsertReuse(b *testing.B) {
+	for _, size := range []int{50, 200, 500} {
+		b.Run(fmt.Sprintf("levels=%d", size), func(b *testing.B) {
+			asks := generateOrders(size)
+			bids := generateOrders(size)
+			ob := NewOrderbook()
+			_ = ob.Upsert("BTC_USDT", asks, bids)
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				_ = ob.Upsert("BTC_USDT", asks, bids)
+			}
+		})
+	}
+}
+
+func BenchmarkSearchVolume(b *testing.B) {
+	for _, size := range []int{50, 200, 500} {
+		b.Run(fmt.Sprintf("levels=%d", size), func(b *testing.B) {
+			ob := NewOrderbook()
+			asks := generateOrders(size)
+			bids := generateOrders(size)
+			_ = ob.Upsert("BTC_USDT", asks, bids)
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				_, _ = ob.SearchVolume("BTC_USDT", "binance", float64(size/2))
+			}
+		})
+	}
 }
 
 func TestConcurrentAccess(t *testing.T) {

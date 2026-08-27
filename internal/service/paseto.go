@@ -1,10 +1,10 @@
 package service
 
 import (
-	"encoding/json"
 	"errors"
 	"time"
 
+	json "github.com/goccy/go-json"
 	pasetoLib "github.com/o1egl/paseto"
 )
 
